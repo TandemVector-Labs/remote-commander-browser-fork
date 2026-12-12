@@ -1,3 +1,3 @@
-# Both project administrators are eligible code owners. GitHub still disallows author self-approval.
-# Keep Code Owner enforcement disabled until this owner map is independently reviewed and merged.
+# Both existing repository collaborators are eligible code owners; author self-approval does not count.
+# Branch protection separately controls whether Code Owner reviews are required.
 * @mohammadmohammadzadeh19960-code @GOD13emad

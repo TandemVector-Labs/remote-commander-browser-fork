@@ -12,6 +12,7 @@
 #include <system_error>
 
 #include "app.h"
+#include "first_party_home.h"
 #include "include/base/cef_compiler_specific.h"
 #include "include/base/cef_logging.h"
 #include "include/cef_app.h"
@@ -26,16 +27,24 @@ bool IsSubprocess(CefRefPtr<CefCommandLine> command_line) {
   return command_line && command_line->HasSwitch("type");
 }
 
+class HomeSubprocessApp final : public CefApp {
+ public:
+  void OnRegisterCustomSchemes(
+      CefRawPtr<CefSchemeRegistrar> registrar) override {
+    rc_home::RegisterScheme(registrar);
+  }
+ private:
+  IMPLEMENT_REFCOUNTING(HomeSubprocessApp);
+};
+
 bool ConfigureProfileOverride(CefRefPtr<CefCommandLine> command_line) {
-  if (!command_line) return false;
-  const bool qa_mode =
-      command_line->HasSwitch("background-test") ||
-      command_line->HasSwitch("self-test") ||
-      command_line->HasSwitch("companion-self-test") ||
-      command_line->HasSwitch("shutdown-self-test");
-  // A test that omits an explicit profile must never fall back to live
-  // ChatGPT profile data. Production without QA flags remains unchanged.
-  if (!command_line->HasSwitch("cgwa-profile-dir")) return !qa_mode;
+  const bool qa_mode = command_line &&
+      (command_line->HasSwitch("background-test") ||
+       command_line->HasSwitch("self-test") ||
+       command_line->HasSwitch("companion-self-test") ||
+       command_line->HasSwitch("shutdown-self-test"));
+  if (!command_line || !command_line->HasSwitch("cgwa-profile-dir"))
+    return !qa_mode;
   const CefString raw = command_line->GetSwitchValue("cgwa-profile-dir");
   // CEF parses switch values as --cgwa-profile-dir=PATH, not a separate argv.
   if (raw.empty()) return false;
@@ -84,13 +93,10 @@ bool ConfigureProfileOverride(CefRefPtr<CefCommandLine> command_line) {
 #endif
   }
 #if defined(_WIN32)
-  if (_wputenv_s(L"CGWA_PROFILE_ROOT", path.wstring().c_str()) != 0)
-    return false;
+  return _wputenv_s(L"CGWA_PROFILE_ROOT", path.wstring().c_str()) == 0;
 #else
-  if (setenv("CGWA_PROFILE_ROOT", path.c_str(), 1) != 0)
-    return false;
+  return setenv("CGWA_PROFILE_ROOT", path.c_str(), 1) == 0;
 #endif
-  return true;
 }
 
 std::filesystem::path ConfigRoot() {
@@ -188,8 +194,9 @@ NO_STACK_PROTECTOR int APIENTRY wWinMain(HINSTANCE hInstance,
   if (!ConfigureProfileOverride(command_line)) return 30;
 
   CefRefPtr<CefApp> app;
-  if (!IsSubprocess(command_line))
-    app = new BrowserApp();
+  app = IsSubprocess(command_line)
+      ? static_cast<CefApp*>(new HomeSubprocessApp())
+      : static_cast<CefApp*>(new BrowserApp());
 
   void* sandbox_info = nullptr;
 #if defined(CEF_USE_SANDBOX)
@@ -206,8 +213,9 @@ NO_STACK_PROTECTOR int main(int argc, char* argv[]) {
 
   CefMainArgs main_args(argc, argv);
   CefRefPtr<CefApp> app;
-  if (!IsSubprocess(command_line))
-    app = new BrowserApp();
+  app = IsSubprocess(command_line)
+      ? static_cast<CefApp*>(new HomeSubprocessApp())
+      : static_cast<CefApp*>(new BrowserApp());
 
   return RunBrowser(main_args, app, nullptr);
 }

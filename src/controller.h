@@ -1,13 +1,19 @@
 #pragma once
 #include "ui_tab_drag.h"
 
+#include <array>
+#include <chrono>
 #include <map>
 #include <string>
 #include <vector>
 
 #include "client.h"
 #include "commander_companion.h"
+#include "native_chat_observer.h"
 #include "include/cef_browser.h"
+#include "include/cef_image.h"
+#include "include/cef_menu_model.h"
+#include "include/cef_menu_model_delegate.h"
 #include "include/cef_client.h"
 #include "include/views/cef_box_layout.h"
 #include "include/views/cef_browser_view.h"
@@ -37,6 +43,8 @@ class AppController {
   void CloseActiveTab();
   void ToggleFullscreen();
   void ToggleTheme();
+  void ToggleTabsOrientation();
+  void ToggleSidebarCompact();
   void ApplyNativeTheme();
   void ToggleMaximize();
   void Minimize();
@@ -48,6 +56,8 @@ class AppController {
   int TabUnderPointer(const CefPoint& point) const;
 
   void OnWindowCreated(CefRefPtr<CefWindow> window);
+  void RefreshTheme(bool force=false);
+  void ApplyWebTheme(CefRefPtr<CefFrame> frame);
   void OnWindowBoundsChanged(const CefRect& new_bounds);
   void OnWindowFullscreenTransition(bool is_completed);
   void OnWindowDestroyed();
@@ -55,12 +65,14 @@ class AppController {
   bool OnAccelerator(int command_id);
   void OnButtonPressed(CefRefPtr<CefButton> button);
   void OnButtonStateChanged(CefRefPtr<CefButton> button);
+  void OnPolishMenuCommand(int command_id);
 
   void OnBrowserCreated(CefRefPtr<CefBrowser> browser);
   bool OnBrowserDoClose(CefRefPtr<CefBrowser> browser);
   void OnBrowserClosed(CefRefPtr<CefBrowser> browser);
   void OnTitleChange(CefRefPtr<CefBrowser> browser, const std::string& title);
   void OnLoadingStateChange(CefRefPtr<CefBrowser> browser, bool is_loading);
+  void OnNativeAddressChange(CefRefPtr<CefBrowser> browser, const std::string& url);
 
   bool HandlePopupURL(const std::string& url);
   bool OpenExternal(const std::string& url);
@@ -90,11 +102,34 @@ class AppController {
   class ButtonDelegateImpl;
   class BrowserViewDelegateImpl;
   class FixedPanelDelegate;
+  class SidebarSurfaceDelegate;
+  class HeaderSurfaceDelegate;
+  class TabItemSurfaceDelegate;
+  class ChromeMenuDelegate;
 
   void BuildWindowUI();
+  bool VerticalTabsVisible() const;
+  int SidebarWidth() const;
+  CefRefPtr<CefImage> RoundedTabBadge(int tab_id, bool active, bool hovered = false);
+  CefRefPtr<CefImage> NativeControlIcon(int id, bool hot);
+  bool SidebarCompactEffective() const;
+  void RunVerticalTabsSelfTest();
+  void RunFullscreenTabsSelfTest();
+  void RunLiveTabCounterSelfTest();
   void BuildHeaderControls();
+  void BuildNavigationControls();
+  void UpdateNavigationControls();
+  void NavigateBack();
+  void NavigateForward();
+  void ReloadOrStop();
+  void NavigateHome();
+  void ShowChromeMenu(CefRefPtr<CefButton> anchor);
   void UpdateDraggableRegions();
   void RebuildTabStrip();
+  void UpdateTabSwitcherLabel();
+  void RetireTabUi(const Tab& tab);
+  void ReleaseRetiredUi();
+  void TabLifetimeSoakStep(int cycle);
   void UpdateTabButton(Tab& tab);
   void SetActiveTabInternal(int tab_id);
   void LayoutTabOverlays();
@@ -120,35 +155,79 @@ class AppController {
 
   CefRefPtr<CefWindow> window_;
   CefRefPtr<CefPanel> header_;
+  CefRefPtr<CefPanel> nav_bar_;
   CefRefPtr<CefPanel> tab_strip_;
+  CefRefPtr<CefPanel> vertical_tab_strip_;
+  CefRefPtr<CefPanel> sidebar_;
+  CefRefPtr<CefPanel> sidebar_fill_;
+  CefRefPtr<CefBoxLayout> sidebar_layout_;
+  CefRefPtr<SidebarSurfaceDelegate> sidebar_surface_delegate_;
+  CefRefPtr<CefPanel> header_spacer_;
+  CefRefPtr<CefPanel> window_controls_;
+  CefRefPtr<CefOverlayController> sidebar_overlay_;
   CefRefPtr<CefPanel> content_;
   CefRefPtr<CefPanel> companion_panel_;
+  CefRefPtr<CefPanel> companion_fill_;
+  CefRefPtr<CefBoxLayout> companion_layout_;
   CefRefPtr<CefOverlayController> companion_overlay_;
   std::vector<CefRefPtr<CefLabelButton>> companion_rows_;
   std::vector<CefRefPtr<CefLabelButton>> header_buttons_;
+  std::vector<CefRefPtr<CefLabelButton>> nav_buttons_;
+  CefRefPtr<CefLabelButton> nav_reload_button_;
+  CefRefPtr<CefLabelButton> nav_site_indicator_;
   CefRefPtr<CefLabelButton> tab_switcher_button_;
   CefRefPtr<CefLabelButton> theme_button_;
+  CefRefPtr<CefLabelButton> chrome_more_button_;
+  CefRefPtr<ChromeMenuDelegate> chrome_menu_delegate_;
+  CefRefPtr<CefLabelButton> orientation_button_;
+  CefRefPtr<CefLabelButton> sidebar_toggle_button_;
+  CefRefPtr<CefLabelButton> sidebar_new_tab_button_;
+  CefRefPtr<CefLabelButton> sidebar_orientation_button_;
+  CefRefPtr<CefLabelButton> sidebar_companion_button_;
   int visible_tab_capacity_ = -1;
+  bool compact_toolbar_cached_ = false;
+  bool narrow_toolbar_cached_ = false;
   companion::Monitor companion_monitor_;
+  companion::Automation companion_automation_;
   companion::Observation companion_observation_;
   companion::NativeBinding companion_binding_;
+  rc_browser::NativeChatObserver native_chat_observer_;
   CefRefPtr<CefBoxLayout> window_layout_;
   CefRefPtr<CefBoxLayout> header_layout_;
+  CefRefPtr<CefBoxLayout> nav_layout_;
   CefRefPtr<CefBoxLayout> tab_layout_;
 
   CefRefPtr<WindowDelegateImpl> window_delegate_;
   CefRefPtr<ButtonDelegateImpl> button_delegate_;
   CefRefPtr<BrowserViewDelegateImpl> browser_view_delegate_;
   CefRefPtr<FixedPanelDelegate> header_delegate_;
+  CefRefPtr<FixedPanelDelegate> nav_delegate_;
+  CefRefPtr<HeaderSurfaceDelegate> header_surface_delegate_;
+  CefRefPtr<TabItemSurfaceDelegate> tab_item_surface_delegate_;
 
   CefRefPtr<AppClient> client_;
+  struct RetiredUi {
+    std::chrono::steady_clock::time_point created;
+    CefRefPtr<CefPanel> panel;
+    CefRefPtr<CefLabelButton> title;
+    CefRefPtr<CefLabelButton> close;
+  };
+  // Native circular badge assets; lazily rasterized once per color-state.
+  std::array<std::array<std::array<std::array<std::array<CefRefPtr<CefImage>, 8>, 8>, 3>, 2>, 2> tab_badges_{};
+  std::array<std::array<std::array<CefRefPtr<CefImage>, 16>, 2>, 2> chrome_badges_{};
+  std::vector<RetiredUi> retired_ui_;
   std::vector<Tab> tabs_;
   int next_tab_id_ = 1;
   int active_tab_id_ = 0;
+  std::string saved_session_snapshot_;
   rc_ui::TabDragIntent tab_drag_;
   bool fullscreen_ = false;
+  bool vertical_tabs_ = false;
+  bool sidebar_compact_ = false;
+  bool fullscreen_sidebar_expanded_ = false;
   bool companion_visible_ = false;
   bool companion_tick_scheduled_ = false;
+  unsigned companion_binding_poll_ = 0;
   bool closing_ = false;
   bool window_created_ = false;
   int self_test_tab_id_ = 0;
