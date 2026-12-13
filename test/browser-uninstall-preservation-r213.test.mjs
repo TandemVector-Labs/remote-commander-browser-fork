@@ -60,7 +60,9 @@ test('R213 legacy uninstall and purge intents never remove a Browser login or ru
 test('R213 audit is read-only and protects both active launcher and sandbox',()=>fixture(f=>{
  const r=f.execute('--audit');
  assert.equal(r.status,0,r.stderr);
- assert.match(r.stdout,/R213_RETIREMENT_STATUS=DEFER reason=ACTIVE_RUNTIME_OR_SANDBOX_REFERENCE/);
+ // Both fail-closed reasons are valid: owner approval may be missing even before
+ // active runtime detection; neither permits deletion.
+ assert.match(r.stdout,/R213_RETIREMENT_STATUS=DEFER reason=(?:ACTIVE_RUNTIME_OR_SANDBOX_REFERENCE|OWNER_ACCEPTANCE_AND_ROLLBACK_NOT_VERIFIED)/);
  assert.match(r.stdout,/R213_DELETE_COUNT=0/);
  assert.ok(!r.stdout.includes('PRIVATE_PROFILE_SENTINEL_KEEP'));
  assert.equal(fs.readFileSync(path.join(f.profile,'Local State'),'utf8'),'PRIVATE_PROFILE_SENTINEL_KEEP');

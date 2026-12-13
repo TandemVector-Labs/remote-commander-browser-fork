@@ -39,6 +39,7 @@ def valid_release_version(version: str) -> bool:
         and all(char.isalnum() or char in ".-" for char in suffix[1:])
     )
 
+
 def verify(version: str, directory: Path) -> dict[str, str]:
     if not valid_release_version(version):
         raise IntegrityError("Invalid release version")

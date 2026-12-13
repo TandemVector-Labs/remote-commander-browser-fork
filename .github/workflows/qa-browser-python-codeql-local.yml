@@ -1,0 +1,137 @@
+name: Browser PR16 Python CodeQL source comparison (no upload)
+on:
+  pull_request:
+    paths:
+      - .github/workflows/qa-browser-python-codeql-local.yml
+      - scripts/**
+      - test/test_linux_transactional_install_scope.py
+permissions:
+  contents: read
+  actions: read
+jobs:
+  read-only-python:
+    if: >-
+      github.repository == 'TandemVector-Labs/remote-commander-browser-fork' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.number == 16 &&
+      github.head_ref == 'integration/rc012-crossaccount-browser-main-dag-20261212' &&
+      github.base_ref == 'main'
+    name: Python CodeQL ${{ matrix.variant }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [protected-main, browser-pr16-head]
+    env:
+      EXPECTED_SOURCE: ${{ matrix.variant == 'protected-main' && '20b533be1cad67ff11c9dcbb90be3304ada54994' || github.event.pull_request.head.sha }}
+    steps:
+      - name: Checkout immutable selected source without credentials
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ matrix.variant == 'protected-main' && '20b533be1cad67ff11c9dcbb90be3304ada54994' || github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Refuse wrong host, repository, branch or source identity
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os,re,subprocess
+          required={
+              "GITHUB_ACTIONS":"true",
+              "RUNNER_ENVIRONMENT":"github-hosted",
+              "RUNNER_OS":"Linux",
+              "GITHUB_EVENT_NAME":"pull_request",
+              "GITHUB_REPOSITORY":"TandemVector-Labs/remote-commander-browser-fork",
+              "GITHUB_REF":"refs/pull/16/merge",
+              "GITHUB_HEAD_REF":"integration/rc012-crossaccount-browser-main-dag-20261212",
+              "GITHUB_BASE_REF":"main"
+          }
+          for k,v in required.items():
+              if os.getenv(k)!=v: raise SystemExit("BROWSER_CODEQL_WRONG_EXECUTION_SCOPE_"+k)
+          if re.search(r"(?i)EMAD-PC|ALIEMAD|SAEID|LAPTOP",os.getenv("HOSTNAME","")):
+              raise SystemExit("BROWSER_CODEQL_OWNER_HOST_REFUSED")
+          expected=os.getenv("EXPECTED_SOURCE","")
+          actual=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()
+          if not re.fullmatch(r"[0-9a-f]{40}",expected) or actual!=expected:
+              raise SystemExit("BROWSER_CODEQL_SHA_IDENTITY_MISMATCH")
+          print("BROWSER_CODEQL_PINNED_SOURCE="+actual)
+          PY
+      - name: Initialize pinned local-threat Python CodeQL
+        uses: github/codeql-action/init@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4 pinned
+        with:
+          languages: python
+          build-mode: none
+          config: |
+            threat-models: local
+      - name: Analyze locally without creating or uploading security alerts
+        uses: github/codeql-action/analyze@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee # v4 pinned
+        with:
+          upload: never
+          output: codeql-results
+      - name: Validate SARIF and report only aggregate/query flow metadata
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import glob,json,os,re,subprocess
+          expected=os.environ["EXPECTED_SOURCE"]
+          if subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()!=expected:
+              raise SystemExit("BROWSER_CODEQL_POST_SHA_DRIFT")
+          files=glob.glob("codeql-results/**/*.sarif",recursive=True)
+          if len(files)!=1: raise SystemExit("BROWSER_CODEQL_SARIF_COUNT_"+str(len(files)))
+          with open(files[0],encoding="utf-8") as inp: data=json.load(inp)
+          if len(data.get("runs",[]))!=1: raise SystemExit("BROWSER_CODEQL_RUN_COUNT_INVALID")
+          run=data["runs"][0]
+          results=run.get("results",[])
+          counts={}
+          for item in results:
+              key=item.get("ruleId","UNKNOWN")
+              counts[key]=counts.get(key,0)+1
+          commands=counts.get("py/command-line-injection",0)
+          paths=counts.get("py/path-injection",0)
+          compiler=sum(1 for item in run.get("invocations",[])
+                       for x in item.get("toolExecutionNotifications",[])
+                       if "error" in (x.get("level","").lower()))
+          if compiler: raise SystemExit("BROWSER_CODEQL_EXTRACTOR_ERRORS_"+str(compiler))
+          artifacts=[x.get("location",{}).get("uri","")
+                     for x in run.get("artifacts",[])]
+          coverage=sum("linux_transactional_install.py" in x for x in artifacts)
+          if expected!="20b533be1cad67ff11c9dcbb90be3304ada54994" and not coverage:
+              raise SystemExit("BROWSER_CODEQL_TRANSACTIONAL_INSTALL_NOT_ANALYZED")
+          variant="protected-main" if expected=="20b533be1cad67ff11c9dcbb90be3304ada54994" else "browser-pr16-head"
+          print(f"BROWSER_CODEQL_SCOPED_ANALYSIS variant={variant} sha={expected} total={len(results)} path={paths} command={commands} installer_coverage={coverage} extractor_errors={compiler}")
+          def loc(physical):
+              if not isinstance(physical,dict): return "UNKNOWN:0"
+              uri=physical.get("artifactLocation",{}).get("uri","")
+              name=uri.replace(chr(92),"/").split("/")[-1]
+              if not re.fullmatch(r"[A-Za-z0-9_.-]{1,120}",name): name="OTHER_SOURCE"
+              line=physical.get("region",{}).get("startLine",0)
+              if not isinstance(line,int) or line<0 or line>200000: line=0
+              return f"{name}:{line}"
+          for item in [x for x in results if x.get("ruleId")=="py/command-line-injection"][:12]:
+              positions=item.get("locations",[])
+              primary=loc(positions[0].get("physicalLocation",{})) if positions else "UNKNOWN:0"
+              flows=item.get("codeFlows") or []
+              thread=(flows[0].get("threadFlows") or []) if flows else []
+              points=(thread[0].get("locations") or []) if thread else []
+              first=loc(points[0].get("location",{}).get("physicalLocation",{})) if points else "UNKNOWN:0"
+              last=loc(points[-1].get("location",{}).get("physicalLocation",{})) if points else "UNKNOWN:0"
+              print(f"BROWSER_CODEQL_FLOW variant={variant} primary={primary} source={first} sink={last} hops={len(points)}")
+          # Metadata-only enumeration of CWE-22 candidates for exact-source
+          # triage. Never log raw SARIF, source text, arbitrary paths, arguments,
+          # user data, tool messages, locations beyond repository basename/line.
+          path_findings=[x for x in results if x.get("ruleId")=="py/path-injection"]
+          if len(path_findings)>128:
+              raise SystemExit("BROWSER_CODEQL_PATH_TRIAGE_BOUND_EXCEEDED")
+          for item in path_findings:
+              positions=item.get("locations") or []
+              primary=loc(positions[0].get("physicalLocation",{})) if positions else "UNKNOWN:0"
+              flows=item.get("codeFlows") or []
+              threads=(flows[0].get("threadFlows") or []) if flows else []
+              points=(threads[0].get("locations") or []) if threads else []
+              first=loc(points[0].get("location",{}).get("physicalLocation",{})) if points else "UNKNOWN:0"
+              last=loc(points[-1].get("location",{}).get("physicalLocation",{})) if points else "UNKNOWN:0"
+              print(f"BROWSER_CODEQL_PATH_FLOW variant={variant} primary={primary} source={first} sink={last} hops={len(points)}")
+          print(f"BROWSER_CODEQL_PATH_TRIAGE_METADATA_COMPLETE variant={variant} counted={len(path_findings)}")
+          print("BROWSER_CODEQL_EXECUTION_PASS_NOT_SECURITY_ACCEPTANCE")
+          PY

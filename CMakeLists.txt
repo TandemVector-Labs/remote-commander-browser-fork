@@ -15,11 +15,25 @@ if(CGWA_COMPANION_TESTS_ONLY)
     target_link_libraries(companion-contract-test PRIVATE Advapi32)
   endif()
   add_test(NAME companion-contract COMMAND companion-contract-test --fixture "${CMAKE_CURRENT_SOURCE_DIR}/src/companion-emitted-fixture.json")
+  # Native theme-policy source/contract tests are CEF-free, including on Windows.
+  add_executable(theme-policy-test src/theme_policy.cc src/theme_policy_test.cc)
+  target_compile_features(theme-policy-test PRIVATE cxx_std_17)
+  if(WIN32)
+    target_link_libraries(theme-policy-test PRIVATE Advapi32)
+  endif()
+  add_test(NAME theme-policy COMMAND theme-policy-test)
+  set_tests_properties(theme-policy PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
   add_executable(tab-order-contract-test src/ui_tab_order_test.cc)
   target_compile_features(tab-order-contract-test PRIVATE cxx_std_17)
-  # Windows workflow builds the companion target explicitly; include the tab contract.
-  add_dependencies(companion-contract-test tab-order-contract-test)
   add_test(NAME tab-order-contract COMMAND tab-order-contract-test)
+  add_executable(native-chat-observer-test src/native_chat_observer_test.cc)
+  target_compile_features(native-chat-observer-test PRIVATE cxx_std_17)
+  add_test(NAME native-chat-observer COMMAND native-chat-observer-test)
+  # CI on Windows builds only companion-contract-test: build every registered contract executable.
+  add_executable(native-session-state-test src/native_session_state_test.cc)
+  target_compile_features(native-session-state-test PRIVATE cxx_std_17)
+  add_test(NAME native-session-state COMMAND native-session-state-test)
+  add_dependencies(companion-contract-test tab-order-contract-test native-chat-observer-test native-session-state-test theme-policy-test)
   return()
 endif()
 
@@ -40,8 +54,12 @@ set(APP_SRCS
   src/main.cc
   src/app.cc
   src/app.h
+  src/first_party_home.cc
+  src/first_party_home.h
   src/controller.cc
   src/controller.h
+  src/theme_policy.cc
+  src/theme_policy.h
   src/client.cc
   src/client.h
   src/commander_companion.cc

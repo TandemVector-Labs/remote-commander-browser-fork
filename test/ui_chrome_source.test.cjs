@@ -12,12 +12,15 @@ test('native chrome height is one shared constant for header and BrowserView ove
  assert.match(controller,/constexpr int kHeaderHeight = 52;/);
  assert.match(controller,/new FixedPanelDelegate\(1240, kHeaderHeight\)/);
  assert.match(controller,/header_visible \? kHeaderHeight : 0/);
- assert.match(controller,/fullscreen_ \? 0 : kHeaderHeight/);
+ assert.match(controller,/header_->IsVisible\(\)\) \? kHeaderHeight : 0/);
 });
-test('all eight restored tab states remain in the model, only controls are bounded',()=>{
+test('all sixteen restored tab states remain in the model, only controls are bounded',()=>{
  assert.match(layout,/SelectTabs\(int logical_width, int count, int active\)/);
- assert.match(controller,/tabs_\.size\(\) >= 8/);
- assert.match(controller,/!in_strip[\s\S]*tab\.ui_panel = nullptr/);
+ assert.match(layout,/constexpr int kMaxNativeTabs = 16;/);
+ assert.match(layout,/bool CanCreateTab\(int tab_count\)/);
+ assert.match(controller,/rc_ui::CanCreateTab\(static_cast<int>\(tabs_\.size\(\)\)\)/);
+ assert.match(controller,/if \(!in_strip\) continue;/);
+ assert.match(controller,/rc_ui::ReadSessionState\(in\)/);
  assert.match(controller,/tab_switcher_button_->SetText\(label\)/);
  assert.match(controller,/kAccelTab1 \+ i/);
  assert.match(controller,/if \(id == kTabSwitcherButton\) \{ CycleTab\(1\); return; \}/);
@@ -99,7 +102,11 @@ test('R105 native stdout-fatal source gate remains fail-closed across line endin
  const from=script.indexOf(begin),to=script.indexOf(end);
  assert.ok(from>=0&&to>from,'native stdout must have a fail-closed fatal gate');
  const after=script.indexOf('[[ "$rc" -eq 0 ]]');
- const before=script.indexOf('LOG="$QA/chrome_debug.log"');
+ const before=script.indexOf('LOG="$PROFILE/chrome_debug.log"');
+ assert.doesNotMatch(script,/LOG="\$QA\/chrome_debug\.log"/,
+   'R105 must not read an earlier .qa success log');
+ assert.match(script,/\[\[ -f "\$LOG" && -r "\$LOG" && ! -L "\$LOG" \]\]/,
+   'current-profile log must pass freshness and symlink admission');
  assert.ok(after>=0&&before>after&&from>after&&to<before,
    'fatal stdout gate must be after process rc check, before normal PASS log checks');
  const body=script.slice(from+begin.length,to);

@@ -21,7 +21,12 @@ if [[ -f "$ARCHIVE" ]]; then
     exit 21
   fi
 else
-  curl --fail --location --show-error --progress-bar "$URL" -o "$ARCHIVE.part"
+  # The pinned CDN can terminate an HTTP/2 stream mid-transfer (curl exit 92).
+  # Prefer HTTP/1.1 and retry a bounded number of failed output-file downloads.
+  # curl resets the named output on retry; only a full SHA256 match is promoted.
+  curl --fail --location --show-error --progress-bar --http1.1 \
+    --connect-timeout 15 --retry 3 --retry-delay 1 --retry-all-errors \
+    "$URL" -o "$ARCHIVE.part"
   actual=$(sha256sum "$ARCHIVE.part" | awk '{print $1}')
   if [[ "$actual" != "$EXPECTED_SHA256" ]]; then
     rm -f "$ARCHIVE.part"
