@@ -463,7 +463,8 @@ def validate_pinned_install_root(root: Path, root_fd: int, lock_fd: int):
            (actual.st_dev, actual.st_ino) == (named.st_dev, named.st_ino) and
            stat.S_ISREG(named_lock.st_mode) and
            (held_lock.st_dev, held_lock.st_ino) ==
-           (named_lock.st_dev, named_lock.st_ino),
+           (named_lock.st_dev, named_lock.st_ino) and
+           held_lock.st_nlink == 1 and named_lock.st_nlink == 1,
            "LOCKED_INSTALL_ROOT_REPLACED")
 
 
@@ -596,6 +597,7 @@ def install(args):
     with os.fdopen(lock_fd, "a+b") as lock:
         lock_stat = os.fstat(lock.fileno())
         ensure(stat.S_ISREG(lock_stat.st_mode) and lock_stat.st_uid == os.getuid() and
+               lock_stat.st_nlink == 1 and
                (lock_stat.st_mode & 0o077) == 0, "UNSAFE_INSTALL_LOCK")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

@@ -461,6 +461,48 @@ class TestTransactionalLinux(unittest.TestCase):
         self.assertEqual(bad.returncode,2)
         self.assertIn("LOCK_SYMLINK_REFUSED",bad.stderr)
         self.assertEqual(protected.read_text(),"never change")
+    def test_hardlinked_lock_to_foreign_file_rejected_before_transaction(self):
+        self.app.mkdir(mode=0o700)
+        external = self.tmp / "unrelated-private-file"
+        marker = b"FOREIGN_FILE_MUST_REMAIN_UNCHANGED"
+        external.write_bytes(marker)
+        external.chmod(0o600)
+        os.link(external, self.app / ".swap.lock")
+        self.assertEqual(external.stat().st_nlink, 2)
+        denied = self.invoke()
+        self.assertEqual(denied.returncode, 2, denied.stderr)
+        self.assertIn("UNSAFE_INSTALL_LOCK", denied.stderr)
+        self.assertEqual(external.read_bytes(), marker)
+        self.assertEqual(external.stat().st_nlink, 2)
+        self.assertFalse(os.path.lexists(self.app / "current"))
+        self.assertFalse(list(self.app.glob(".stage-*")))
+
+    def test_postlock_hardlink_race_rejected_before_staging(self):
+        from argparse import Namespace
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("txn_lock_hardlink_race", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        original = module.open_pinned_install_root
+        outside = self.tmp / "outside-postlock-hardlink"
+        reached = []
+        def alias_after_initial_lock(root, lock_fd):
+            if not reached:
+                os.link(root / ".swap.lock", outside)
+                reached.append(True)
+            return original(root, lock_fd)
+        with mock.patch.object(module, "open_pinned_install_root",
+                               side_effect=alias_after_initial_lock):
+            with self.assertRaisesRegex(module.InstallError,
+                                        "LOCKED_INSTALL_ROOT_REPLACED"):
+                module.install(Namespace(source=str(self.old),
+                    install_root=str(self.app), trusted_sandbox=str(TRUSTED),
+                    version="0.8.1", fault="None", qa_canary=False))
+        self.assertEqual(reached, [True])
+        self.assertTrue(outside.is_file())
+        self.assertFalse(os.path.lexists(self.app / "current"))
+        self.assertFalse(list(self.app.glob(".stage-*")))
+
     def test_live_pointer_never_removed_prior_to_atomic_promotion(self):
         source=SCRIPT.read_text()
         self.assertIn("locked_symlink(root, lock.fileno(), previous, rollback.name)", source)
