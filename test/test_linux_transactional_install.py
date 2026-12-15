@@ -410,6 +410,43 @@ class TestTransactionalLinux(unittest.TestCase):
         finally:
             os.close(fd)
 
+    def test_direct_copy_stage_ancestor_swap_never_writes_external(self):
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("txn_stage_fd_ancestor", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        stage_parent = self.tmp / "direct-copy-stage-parent"
+        stage_parent.mkdir(mode=0o700)
+        stage = stage_parent / "isolated-stage"
+        stage.mkdir(mode=0o700)
+        detached = self.tmp / "direct-copy-stage-parent-detached"
+        external_parent = self.tmp / "direct-copy-external-parent"
+        external_parent.mkdir(mode=0o700)
+        external_stage = external_parent / stage.name
+        external_stage.mkdir(mode=0o700)
+        original_open = os.open
+        triggered = []
+        def redirect_parent_on_stage_open(path, flags, *args, **kwargs):
+            name = os.fspath(path)
+            if not triggered and (name == str(stage) or
+                    (name == stage.name and kwargs.get("dir_fd") is not None)):
+                stage_parent.rename(detached)
+                stage_parent.symlink_to(external_parent, target_is_directory=True)
+                triggered.append(True)
+            return original_open(path, flags, *args, **kwargs)
+        try:
+            with mock.patch("os.open", side_effect=redirect_parent_on_stage_open):
+                module.copy_payload_directory(
+                    self.old, stage, TRUSTED.resolve())
+        finally:
+            if stage_parent.is_symlink():
+                stage_parent.unlink()
+                detached.rename(stage_parent)
+        self.assertEqual(triggered, [True], "DIRECT_STAGE_OPEN_HOOK_NOT_EXERCISED")
+        self.assertEqual(list(external_stage.iterdir()), [],
+                         "DIRECT_STAGE_COPY_ESCAPED_THROUGH_ANCESTOR_SYMLINK")
+        self.assertTrue((stage / "chatgpt-cef-v2").is_file())
+
     def test_source_root_ancestor_swap_never_stages_foreign_bytes(self):
         from unittest import mock
         spec = importlib.util.spec_from_file_location("txn_source_root_swap", SCRIPT)
