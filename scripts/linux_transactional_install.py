@@ -53,6 +53,35 @@ def sha256(p: Path, *, dir_fd: int | None = None) -> str:
     return h.hexdigest()
 
 
+def open_absolute_directory_no_symlinks(path: Path, *, create: bool = False) -> int:
+    """Walk each absolute component under held FDs; never follow parents.
+
+    The caller has already validated the canonical write namespace. A
+    rename/symlink swap of an ancestor must not redirect mkdir/open into an
+    unrelated directory. Return a held final directory for inode validation.
+    """
+    ensure(path.is_absolute(), "INSTALL_ROOT_NOT_ABSOLUTE")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent_fd = os.open(path.anchor, flags)
+    try:
+        for component in path.parts[1:]:
+            ensure(component not in ("", ".", "..") and os.sep not in component,
+                   "INSTALL_ROOT_UNSAFE_COMPONENT")
+            try:
+                child_fd = os.open(component, flags, dir_fd=parent_fd)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                os.mkdir(component, 0o700, dir_fd=parent_fd)
+                child_fd = os.open(component, flags, dir_fd=parent_fd)
+            os.close(parent_fd)
+            parent_fd = child_fd
+        return parent_fd
+    except BaseException:
+        os.close(parent_fd)
+        raise
+
+
 def sync_dir(path: Path):
     """Persist directory entries, including symlink renames on POSIX filesystems."""
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -146,7 +175,7 @@ def qa_canary_check(root: Path, dest: Path, swap_id: str, seconds: int):
     # Existing pinned directory, not a pathname that can be replaced after
     # the QA profile is created. Python uses fd-safe rmtree on this platform.
     ensure(shutil.rmtree.avoids_symlink_attacks, "QA_CANARY_UNSAFE_RMTREE")
-    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    root_fd = open_absolute_directory_no_symlinks(root)
     try:
         held = os.fstat(root_fd)
         named = os.stat(root, follow_symlinks=False)
@@ -385,7 +414,7 @@ def owned_version_directory(root: Path, target: str) -> bool:
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     root_fd = version_fd = None
     try:
-        root_fd = os.open(root, flags)
+        root_fd = open_absolute_directory_no_symlinks(root)
         version_fd = os.open(target, flags, dir_fd=root_fd)
         for name in ("chatgpt-cef-v2", "launch.sh", "product-install.json"):
             entry = os.stat(name, dir_fd=version_fd, follow_symlinks=False)
@@ -471,7 +500,7 @@ def validate_pinned_install_root(root: Path, root_fd: int, lock_fd: int):
 def open_pinned_install_root(root: Path, lock_fd: int) -> int:
     """Return an owned root directory descriptor after identity verification."""
     assert_unredirected_install_root(root)
-    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = open_absolute_directory_no_symlinks(root)
     try:
         validate_pinned_install_root(root, fd, lock_fd)
     except Exception:
@@ -575,13 +604,12 @@ def install(args):
            stat.S_ISREG(hs.st_mode), "SANDBOX_TRUST_ROOT_MISSING")
     # Re-check after payload provenance validation, immediately before write.
     assert_unredirected_install_root(root)
-    if not root.exists():
-        root.mkdir(mode=0o700, parents=True)
-    assert_unredirected_install_root(root)
-    # Use an O_NOFOLLOW directory handle to open the transactional lock in the
-    # *same directory inode*, not a newly resolved attacker-chosen pathname.
-    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    # Both creation and opening must traverse each component via held
+    # O_NOFOLLOW parent FDs. A check-then-Path.mkdir/open(root) can otherwise
+    # create a directory or lock in a swapped ancestor's external target.
+    root_fd = open_absolute_directory_no_symlinks(root, create=True)
     try:
+        assert_unredirected_install_root(root)
         actual = os.fstat(root_fd)
         named = root.stat(follow_symlinks=False)
         ensure(stat.S_ISDIR(actual.st_mode) and
