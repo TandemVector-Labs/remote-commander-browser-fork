@@ -62,7 +62,9 @@ def open_absolute_directory_no_symlinks(path: Path, *, create: bool = False) -> 
     """
     ensure(path.is_absolute(), "INSTALL_ROOT_NOT_ABSOLUTE")
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    parent_fd = os.open(path.anchor, flags)
+    # This installer is Linux-only: the trusted starting inode is always '/'.
+    # Never derive even the first open path from a caller-selected destination.
+    parent_fd = os.open("/", flags)
     try:
         for component in path.parts[1:]:
             ensure(component not in ("", ".", "..") and os.sep not in component,
