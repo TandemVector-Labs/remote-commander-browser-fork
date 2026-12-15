@@ -436,8 +436,10 @@ class TestTransactionalLinux(unittest.TestCase):
             return original_open(path, flags, *args, **kwargs)
         try:
             with mock.patch("os.open", side_effect=redirect_parent_on_stage_open):
+                # This test does not verify sandbox helper identity; never
+                # read an environment-selected helper for a stage race.
                 module.copy_payload_directory(
-                    self.old, stage, TRUSTED.resolve())
+                    self.old, stage, Path("/dev/null"))
         finally:
             if stage_parent.is_symlink():
                 stage_parent.unlink()
