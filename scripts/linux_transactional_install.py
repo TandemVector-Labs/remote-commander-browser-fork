@@ -290,20 +290,23 @@ def contents(src: Path, helper: Path, *, dir_fd: int | None = None):
 
     Caller-supplied absolute source paths are opened one component at a time;
     a replaced ancestor may never redirect a manifest read to foreign files.
-    Staging already supplies a pinned directory FD and a relative child name.
+    Staging passes its already-opened and pinned source directory FD.
+    Both modes enumerate the literal current directory relative to a held FD.
     """
     entries = []
     source_fd = None
     if dir_fd is None:
         source_fd = open_absolute_directory_no_symlinks(src)
-        walk_root, walk_dir_fd = Path("."), source_fd
     else:
-        walk_root, walk_dir_fd = src, dir_fd
+        # A supplied directory FD already identifies the exact manifest root.
+        # Never silently ignore a caller-supplied path beside that descriptor.
+        ensure(src == Path("."), "UNSAFE_MANIFEST_WALK_ROOT")
+    walk_dir_fd = source_fd if source_fd is not None else dir_fd
     try:
         for location, directories, filenames, parent_fd in os.fwalk(
-                walk_root, topdown=True, follow_symlinks=False,
+                ".", topdown=True, follow_symlinks=False,
                 onerror=raise_walk_error, dir_fd=walk_dir_fd):
-            prefix = Path(location).relative_to(walk_root)
+            prefix = Path(location).relative_to(".")
             for name in sorted(set(directories + filenames)):
                 rel = (prefix / name).as_posix()
                 metadata = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
@@ -693,11 +696,11 @@ def install(args):
                 copy_payload_directory(source, stage, helper,
                                        destination_parent_fd=root_stage_fd)
                 validate_pinned_install_root(root, root_stage_fd, lock.fileno())
-                ensure(contents(Path(stage.name), helper, dir_fd=root_stage_fd)
-                       == entries, "PAYLOAD_COPY_HASH_MISMATCH")
                 stage_fd = os.open(stage.name, os.O_RDONLY | os.O_DIRECTORY |
                                    os.O_NOFOLLOW, dir_fd=root_stage_fd)
                 try:
+                    ensure(contents(Path("."), helper, dir_fd=stage_fd)
+                           == entries, "PAYLOAD_COPY_HASH_MISMATCH")
                     write_new_stage_text(stage_fd, "product-install.json",
                         json.dumps({"schema": 1, "version": args.version,
                                     "manifestSha256": manifest_hash,

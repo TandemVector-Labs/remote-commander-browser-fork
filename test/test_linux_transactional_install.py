@@ -376,18 +376,39 @@ class TestTransactionalLinux(unittest.TestCase):
         secret = foreign_parent / "source" / "private.txt"
         marker = b"FOREIGN_MANIFEST_HASH_MUST_NOT_BE_READ"
         secret.write_bytes(marker)
-        approved = module.contents(selected, TRUSTED.resolve())
+        # Neither fixture has a chrome-sandbox link; helper path is unused.
+        approved = module.contents(selected, Path("/dev/null"))
         self.assertTrue(any(line.startswith("approved.txt|") for line in approved))
         detached = self.tmp / "manifest-source-detached"
         source_parent.rename(detached)
         source_parent.symlink_to(foreign_parent, target_is_directory=True)
         try:
             with self.assertRaises((module.InstallError, OSError)):
-                module.contents(selected, TRUSTED.resolve())
+                module.contents(selected, Path("/dev/null"))
         finally:
             source_parent.unlink()
             detached.rename(source_parent)
         self.assertEqual(secret.read_bytes(), marker)
+
+    def test_manifest_held_fd_rejects_any_alternate_walk_root(self):
+        spec = importlib.util.spec_from_file_location("txn_manifest_fd_root", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        stage = self.tmp / "manifest-fd-stage"
+        stage.mkdir(mode=0o700)
+        (stage / "approved.txt").write_bytes(b"APPROVED")
+        fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for attempted in (Path(".."), Path("../escape"), Path("/tmp")):
+                with self.subTest(path=str(attempted)):
+                    with self.assertRaisesRegex(module.InstallError,
+                                                "UNSAFE_MANIFEST_WALK_ROOT"):
+                        module.contents(attempted, Path("/dev/null"), dir_fd=fd)
+            approved = module.contents(Path("."), Path("/dev/null"), dir_fd=fd)
+            self.assertEqual(len(approved), 1)
+            self.assertTrue(approved[0].startswith("approved.txt|"))
+        finally:
+            os.close(fd)
 
     def test_source_root_ancestor_swap_never_stages_foreign_bytes(self):
         from unittest import mock
@@ -420,7 +441,7 @@ class TestTransactionalLinux(unittest.TestCase):
             return original_open(path, flags, *args, **kwargs)
         try:
             with mock.patch("os.open", side_effect=swap_at_source_open):
-                module.copy_payload_directory(selected, stage, TRUSTED.resolve())
+                module.copy_payload_directory(selected, stage, Path("/dev/null"))
         finally:
             if source_parent.is_symlink():
                 source_parent.unlink()
