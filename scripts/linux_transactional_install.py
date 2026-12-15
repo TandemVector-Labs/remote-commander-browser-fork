@@ -411,7 +411,9 @@ def copy_payload_directory(source: Path, stage: Path, helper: Path,
     # direct os.open(source, O_NOFOLLOW) does not protect ancestor symlinks.
     source_fd = open_absolute_directory_no_symlinks(source)
     try:
-        stage_fd = (os.open(stage, directory_flags)
+        # Standalone copy callers also need ancestor-safe stage custody.
+        # A leaf O_NOFOLLOW does not reject a symlink-swapped parent.
+        stage_fd = (open_absolute_directory_no_symlinks(stage)
                     if destination_parent_fd is None else
                     os.open(stage.name, directory_flags, dir_fd=destination_parent_fd))
         try:
