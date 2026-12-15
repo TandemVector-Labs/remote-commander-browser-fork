@@ -503,6 +503,84 @@ class TestTransactionalLinux(unittest.TestCase):
         self.assertFalse(os.path.lexists(self.app / "current"))
         self.assertFalse(list(self.app.glob(".stage-*")))
 
+    def test_missing_root_parent_swap_never_creates_external_directory(self):
+        from argparse import Namespace
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("txn_create_root_race", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        parent = self.tmp / "target-parent"
+        parent.mkdir(mode=0o700)
+        target = parent / "app"
+        detached = self.tmp / "detached-target-parent"
+        original_mkdir = os.mkdir
+        swapped = []
+        with tempfile.TemporaryDirectory(prefix="rc-scope-external-") as outside:
+            external = Path(outside) / "foreign"
+            external.mkdir(mode=0o700)
+            def intercept_mkdir(path, mode=0o777, *args, **kwargs):
+                name = os.fspath(path)
+                if not swapped and (name == str(target) or
+                        (name == target.name and kwargs.get("dir_fd") is not None)):
+                    parent.rename(detached)
+                    parent.symlink_to(external, target_is_directory=True)
+                    try:
+                        return original_mkdir(path, mode, *args, **kwargs)
+                    finally:
+                        parent.unlink()
+                        detached.rename(parent)
+                        swapped.append(True)
+                return original_mkdir(path, mode, *args, **kwargs)
+            with mock.patch("os.mkdir", side_effect=intercept_mkdir):
+                try:
+                    module.install(Namespace(source=str(self.old), install_root=str(target),
+                        trusted_sandbox=str(TRUSTED), version="0.8.1",
+                        fault="None", qa_canary=False))
+                except (module.InstallError, OSError):
+                    pass
+            self.assertEqual(swapped, [True], "CREATION_SWAP_HOOK_NOT_EXERCISED")
+            self.assertFalse((external / "app").exists(),
+                             "ROOT_MKDIR_ESCAPED_THROUGH_ANCESTOR_SYMLINK")
+
+    def test_existing_root_parent_swap_never_creates_external_lock(self):
+        from argparse import Namespace
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("txn_open_root_race", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        parent = self.tmp / "target-parent"
+        parent.mkdir(mode=0o700)
+        target = parent / "app"
+        target.mkdir(mode=0o700)
+        detached = self.tmp / "detached-target-parent"
+        original_open = os.open
+        swapped = []
+        with tempfile.TemporaryDirectory(prefix="rc-scope-external-") as outside:
+            external = Path(outside) / "foreign"
+            external.mkdir(mode=0o700)
+            (external / "app").mkdir(mode=0o700)
+            def intercept_open(path, flags, *args, **kwargs):
+                name = os.fspath(path)
+                if not swapped and (name == str(target) or
+                        (name == target.name and kwargs.get("dir_fd") is not None)):
+                    parent.rename(detached)
+                    parent.symlink_to(external, target_is_directory=True)
+                    swapped.append(True)
+                return original_open(path, flags, *args, **kwargs)
+            try:
+                with mock.patch("os.open", side_effect=intercept_open):
+                    with self.assertRaises((module.InstallError, OSError)):
+                        module.install(Namespace(source=str(self.old),
+                            install_root=str(target), trusted_sandbox=str(TRUSTED),
+                            version="0.8.1", fault="None", qa_canary=False))
+            finally:
+                if parent.is_symlink():
+                    parent.unlink()
+                    detached.rename(parent)
+            self.assertEqual(swapped, [True], "OPEN_SWAP_HOOK_NOT_EXERCISED")
+            self.assertFalse((external / "app" / ".swap.lock").exists(),
+                             "INSTALL_LOCK_ESCAPED_THROUGH_ANCESTOR_SYMLINK")
+
     def test_live_pointer_never_removed_prior_to_atomic_promotion(self):
         source=SCRIPT.read_text()
         self.assertIn("locked_symlink(root, lock.fileno(), previous, rollback.name)", source)
