@@ -361,6 +361,97 @@ class TestTransactionalLinux(unittest.TestCase):
                              "WRITE_ESCAPED_AFTER_ROOT_PARENT_SWAP")
             self.assertTrue(moved.is_dir())
 
+    def test_source_manifest_parent_redirect_rejected_before_hashing(self):
+        spec = importlib.util.spec_from_file_location("txn_manifest_source_root", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        source_parent = self.tmp / "manifest-source-parent"
+        source_parent.mkdir(mode=0o700)
+        selected = source_parent / "source"
+        selected.mkdir(mode=0o700)
+        (selected / "approved.txt").write_bytes(b"APPROVED")
+        foreign_parent = self.tmp / "manifest-external-parent"
+        foreign_parent.mkdir(mode=0o700)
+        (foreign_parent / "source").mkdir(mode=0o700)
+        secret = foreign_parent / "source" / "private.txt"
+        marker = b"FOREIGN_MANIFEST_HASH_MUST_NOT_BE_READ"
+        secret.write_bytes(marker)
+        # Neither fixture has a chrome-sandbox link; helper path is unused.
+        approved = module.contents(selected, Path("/dev/null"))
+        self.assertTrue(any(line.startswith("approved.txt|") for line in approved))
+        detached = self.tmp / "manifest-source-detached"
+        source_parent.rename(detached)
+        source_parent.symlink_to(foreign_parent, target_is_directory=True)
+        try:
+            with self.assertRaises((module.InstallError, OSError)):
+                module.contents(selected, Path("/dev/null"))
+        finally:
+            source_parent.unlink()
+            detached.rename(source_parent)
+        self.assertEqual(secret.read_bytes(), marker)
+
+    def test_manifest_held_fd_rejects_any_alternate_walk_root(self):
+        spec = importlib.util.spec_from_file_location("txn_manifest_fd_root", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        stage = self.tmp / "manifest-fd-stage"
+        stage.mkdir(mode=0o700)
+        (stage / "approved.txt").write_bytes(b"APPROVED")
+        fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for attempted in (Path(".."), Path("../escape"), Path("/tmp")):
+                with self.subTest(path=str(attempted)):
+                    with self.assertRaisesRegex(module.InstallError,
+                                                "UNSAFE_MANIFEST_WALK_ROOT"):
+                        module.contents(attempted, Path("/dev/null"), dir_fd=fd)
+            approved = module.contents(Path("."), Path("/dev/null"), dir_fd=fd)
+            self.assertEqual(len(approved), 1)
+            self.assertTrue(approved[0].startswith("approved.txt|"))
+        finally:
+            os.close(fd)
+
+    def test_source_root_ancestor_swap_never_stages_foreign_bytes(self):
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("txn_source_root_swap", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        source_parent = self.tmp / "approved-source-parent"
+        source_parent.mkdir(mode=0o700)
+        selected = source_parent / "source"
+        selected.mkdir(mode=0o700)
+        (selected / "approved.txt").write_bytes(b"APPROVED_SOURCE_ONLY")
+        foreign_parent = self.tmp / "foreign-source-parent"
+        foreign_parent.mkdir(mode=0o700)
+        (foreign_parent / "source").mkdir(mode=0o700)
+        foreign = foreign_parent / "source" / "private.txt"
+        sentinel = b"FOREIGN_SOURCE_PRIVATE_SENTINEL"
+        foreign.write_bytes(sentinel)
+        stage = self.tmp / "stage-under-owner-root"
+        stage.mkdir(mode=0o700)
+        detached = self.tmp / "detached-approved-parent"
+        triggered = []
+        original_open = os.open
+        def swap_at_source_open(path, flags, *args, **kwargs):
+            name = os.fspath(path)
+            if not triggered and (name == str(selected) or
+                    (name == selected.name and kwargs.get("dir_fd") is not None)):
+                source_parent.rename(detached)
+                source_parent.symlink_to(foreign_parent, target_is_directory=True)
+                triggered.append(True)
+            return original_open(path, flags, *args, **kwargs)
+        try:
+            with mock.patch("os.open", side_effect=swap_at_source_open):
+                module.copy_payload_directory(selected, stage, Path("/dev/null"))
+        finally:
+            if source_parent.is_symlink():
+                source_parent.unlink()
+                detached.rename(source_parent)
+        self.assertEqual(triggered, [True], "SOURCE_OPEN_RACE_NOT_EXERCISED")
+        self.assertFalse((stage / "private.txt").exists(),
+                         "FOREIGN_SOURCE_BYTES_STAGED_AFTER_PARENT_SWAP")
+        self.assertTrue((stage / "approved.txt").is_file())
+        self.assertEqual(foreign.read_bytes(), sentinel)
+
     def test_parent_directory_swap_never_stages_external_contents(self):
         from argparse import Namespace
         from unittest import mock

@@ -286,48 +286,63 @@ def qa_canary_check(root: Path, dest: Path, swap_id: str, seconds: int):
 
 
 def contents(src: Path, helper: Path, *, dir_fd: int | None = None):
-    """Manifest only fd-bound regular files; never follow a replaced parent."""
+    """Manifest fd-bound regular files, including the untrusted source root.
+
+    Caller-supplied absolute source paths are opened one component at a time;
+    a replaced ancestor may never redirect a manifest read to foreign files.
+    Staging passes its already-opened and pinned source directory FD.
+    Both modes enumerate the literal current directory relative to a held FD.
+    """
     entries = []
-    for location, directories, filenames, parent_fd in os.fwalk(
-            src, topdown=True, follow_symlinks=False, onerror=raise_walk_error,
-            dir_fd=dir_fd):
-        prefix = Path(location).relative_to(src)
-        for name in sorted(set(directories + filenames)):
-            rel = (prefix / name).as_posix()
-            metadata = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-            if stat.S_ISLNK(metadata.st_mode):
-                # A known root-owned sandbox helper is the sole admitted link.
-                if dir_fd is None:
-                    resolved = Path(os.path.realpath(os.path.join(location, name)))
-                else:
+    source_fd = None
+    if dir_fd is None:
+        source_fd = open_absolute_directory_no_symlinks(src)
+    else:
+        # A supplied directory FD already identifies the exact manifest root.
+        # Never silently ignore a caller-supplied path beside that descriptor.
+        ensure(src == Path("."), "UNSAFE_MANIFEST_WALK_ROOT")
+    walk_dir_fd = source_fd if source_fd is not None else dir_fd
+    try:
+        for location, directories, filenames, parent_fd in os.fwalk(
+                ".", topdown=True, follow_symlinks=False,
+                onerror=raise_walk_error, dir_fd=walk_dir_fd):
+            prefix = Path(location).relative_to(".")
+            for name in sorted(set(directories + filenames)):
+                rel = (prefix / name).as_posix()
+                metadata = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                if stat.S_ISLNK(metadata.st_mode):
+                    # Sole accepted link: the approved root-owned sandbox
+                    # helper, resolved from the actual held parent inode.
                     link = os.readlink(name, dir_fd=parent_fd)
                     if os.path.isabs(link):
                         resolved = Path(os.path.realpath(link))
                     else:
                         actual_parent = os.readlink(f"/proc/self/fd/{parent_fd}")
                         resolved = Path(os.path.realpath(os.path.join(actual_parent, link)))
-                ensure(rel == "chrome-sandbox" and resolved == helper,
-                       "PAYLOAD_SYMLINK_REFUSED:" + rel)
-                entries.append(rel + "|" + sha256(helper))
-                continue
-            if stat.S_ISDIR(metadata.st_mode):
-                ensure(rel != "chrome-sandbox", "PAYLOAD_UNEXPECTED_ENTRY")
-                continue
-            ensure(stat.S_ISREG(metadata.st_mode), "PAYLOAD_UNEXPECTED_ENTRY")
-            digest = hashlib.sha256()
-            with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW |
-                                   os.O_NONBLOCK, dir_fd=parent_fd), "rb") as f:
-                info = os.fstat(f.fileno())
-                ensure(stat.S_ISREG(info.st_mode), "PAYLOAD_NOT_REGULAR_FILE")
-                ensure(info.st_size < 4_000_000_000, "PAYLOAD_FILE_TOO_LARGE")
-                total = 0
-                for block in iter(lambda: f.read(1024 * 1024), b""):
-                    total += len(block)
-                    ensure(total < 4_000_000_000, "PAYLOAD_FILE_TOO_LARGE")
-                    digest.update(block)
-            entries.append(rel + "|" + digest.hexdigest())
+                    ensure(rel == "chrome-sandbox" and resolved == helper,
+                           "PAYLOAD_SYMLINK_REFUSED:" + rel)
+                    entries.append(rel + "|" + sha256(helper))
+                    continue
+                if stat.S_ISDIR(metadata.st_mode):
+                    ensure(rel != "chrome-sandbox", "PAYLOAD_UNEXPECTED_ENTRY")
+                    continue
+                ensure(stat.S_ISREG(metadata.st_mode), "PAYLOAD_UNEXPECTED_ENTRY")
+                digest = hashlib.sha256()
+                with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW |
+                                       os.O_NONBLOCK, dir_fd=parent_fd), "rb") as f:
+                    info = os.fstat(f.fileno())
+                    ensure(stat.S_ISREG(info.st_mode), "PAYLOAD_NOT_REGULAR_FILE")
+                    ensure(info.st_size < 4_000_000_000, "PAYLOAD_FILE_TOO_LARGE")
+                    total = 0
+                    for part in iter(lambda: f.read(1024 * 1024), b""):
+                        total += len(part)
+                        ensure(total < 4_000_000_000, "PAYLOAD_FILE_TOO_LARGE")
+                        digest.update(part)
+                entries.append(rel + "|" + digest.hexdigest())
+    finally:
+        if source_fd is not None:
+            os.close(source_fd)
     return sorted(entries)
-
 
 
 def copy_payload_file(source, destination, *, source_dir_fd=None, dest_dir_fd=None):
@@ -392,7 +407,9 @@ def copy_payload_directory(source: Path, stage: Path, helper: Path,
                     raise InstallError("PAYLOAD_BAD_TOP_LEVEL_TYPE" if top_level
                                        else "PAYLOAD_UNEXPECTED_ENTRY")
 
-    source_fd = os.open(source, directory_flags)
+    # The payload root itself must use pinned component-relative opens. A
+    # direct os.open(source, O_NOFOLLOW) does not protect ancestor symlinks.
+    source_fd = open_absolute_directory_no_symlinks(source)
     try:
         stage_fd = (os.open(stage, directory_flags)
                     if destination_parent_fd is None else
@@ -679,11 +696,11 @@ def install(args):
                 copy_payload_directory(source, stage, helper,
                                        destination_parent_fd=root_stage_fd)
                 validate_pinned_install_root(root, root_stage_fd, lock.fileno())
-                ensure(contents(Path(stage.name), helper, dir_fd=root_stage_fd)
-                       == entries, "PAYLOAD_COPY_HASH_MISMATCH")
                 stage_fd = os.open(stage.name, os.O_RDONLY | os.O_DIRECTORY |
                                    os.O_NOFOLLOW, dir_fd=root_stage_fd)
                 try:
+                    ensure(contents(Path("."), helper, dir_fd=stage_fd)
+                           == entries, "PAYLOAD_COPY_HASH_MISMATCH")
                     write_new_stage_text(stage_fd, "product-install.json",
                         json.dumps({"schema": 1, "version": args.version,
                                     "manifestSha256": manifest_hash,
